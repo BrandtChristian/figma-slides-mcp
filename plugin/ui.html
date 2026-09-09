@@ -177,10 +177,19 @@
           setStatus('disconnected', 'Superseded by a newer panel');
           return;
         }
-        // Never opened on this port: try the next one before backing off, so a
-        // server on a non-default FIGMA_WS_PORT is still found.
+        // Never opened on this port: step to the next one quickly so a server
+        // on a non-default FIGMA_WS_PORT is found fast, but back off between
+        // whole sweeps. Without that this is a 250ms hammer loop whenever no
+        // server is listening at all.
         if (!everConnected) {
-          portOffset = (portOffset + 1) % PORT_SPAN;
+          portOffset += 1;
+          if (portOffset >= PORT_SPAN) {
+            portOffset = 0;
+            backoff = Math.min(backoff * 2, MAX_BACKOFF);
+            setStatus('disconnected', 'No bridge found. Rescanning in ' + (backoff / 1000) + 's...');
+            setTimeout(connect, backoff);
+            return;
+          }
           setStatus('connecting', 'Scanning port ' + (BASE_PORT + portOffset) + '...');
           setTimeout(connect, 250);
           return;

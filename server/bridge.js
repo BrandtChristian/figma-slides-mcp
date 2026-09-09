@@ -158,6 +158,13 @@ export class Bridge {
     return this._ws !== null && this._ws.readyState === 1;
   }
 
+  // Bind without waiting for a status round-trip, so the port is listening
+  // before anyone opens the plugin panel.
+  listen() {
+    this._ensureStarted();
+    return { started: this._started, port: this.port, error: this._startError };
+  }
+
   start() {
     this._ensureStarted();
     return this.status();
