@@ -63,12 +63,32 @@ Always set `lineHeight` (150-180% for body, 100-120% for headings) and `letterSp
 ### Starting
 
 ```
-start_session          → binds WebSocket, returns connection status
+start_session          → binds WebSocket, returns LIVE connection status
+pin_document()         → lock writes to this file (do this before building)
 get_slide_grid         → see existing deck structure
 screenshot_slide(id)   → SEE what exists before touching anything
 list_fonts(query: "X") → check exact font names (ALWAYS use query param)
 get_slide_context(id)  → read fonts, colors, spacing from existing slides
+list_variables()       → read the theme's colour variables before creating nodes
 ```
+
+**Pin the document before you write.** `pin_document()` records the connected
+file and then refuses any content-modifying command if the connection moves to a
+different file. Without it, a plugin panel left open in a second Figma file can
+end up receiving your writes. Every mutating result also echoes a `document`
+field, so check the first one names the file you meant.
+
+**Bind colours, do not hardcode them.** In a themed deck every fill is bound to a
+Figma variable. `list_variables()` returns them with resolved values per mode,
+and `bind_variable(nodeId, field, variableId)` attaches one to a node. A raw hex
+fill looks identical today and stops matching the moment the theme changes.
+Cloning an existing node with `clone_node` inherits its bindings, which is often
+easier than creating and binding from scratch.
+
+**Local files go in by path, not by bytes.** `place_image`, `create_video` and
+`replace_media` all accept `path`, which is read server-side and handed to the
+plugin as a data URI. The `bytes` and `data` number-array parameters are
+unusable above a few hundred KB.
 
 Three outcomes from `start_session`:
 - **Port free**: "WebSocket running on 3055. Open Figma and run the plugin."
@@ -634,7 +654,8 @@ Use `$0.nodeId`, `$1.nodeId` to reference results within a batch. But if command
 | render_satori | Works — but text becomes paths (non-editable) |
 | place_image (URL or bytes) | Works |
 | createTable, createShapeWithText | **Unavailable** in Slides editor |
-| createVideoAsync | **Broken** — returns empty `{}` |
+| createVideoAsync | **Broken**: returns empty `{}`, so `create_video` cannot work at all. Place a poster frame with `place_image` and add the video by hand in Figma. |
+| list_variables, bind_variable | Works. Use these rather than hardcoding hex in a themed deck |
 | list_fonts (no query) | Returns 2000+ → **always use query param** |
 | foreignObject in SVG | **Stripped** by Figma parser |
 

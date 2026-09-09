@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { pathToDataUri } from './utils.js';
 
 function toolResult(data) {
   return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
@@ -15,7 +16,7 @@ export function registerTools(server, bridge) {
     description: 'Start the WebSocket server and wait for the Figma plugin to connect. Call this when the user says "start figma session", "connect to figma", or "open slides". Returns connection status and instructions if not yet connected.',
     inputSchema: z.object({})
   }, async () => {
-    const status = bridge.start();
+    const status = await bridge.start();
     if (status.error) {
       return toolResult({
         ...status,
@@ -33,10 +34,29 @@ export function registerTools(server, bridge) {
 
   server.registerTool('connection_status', {
     title: 'Connection Status',
-    description: 'Check if the Figma plugin is connected. Does NOT start the server — use start_session first.',
+    description: 'Check if the Figma plugin is connected, and which document it is actually attached to right now. Queries the plugin live rather than reporting the handshake value. Does NOT start the server — use start_session first.',
     inputSchema: z.object({})
   }, async () => {
-    return toolResult(bridge.status());
+    return toolResult(await bridge.status());
+  });
+
+  server.registerTool('pin_document', {
+    title: 'Pin Document',
+    description: 'Pin the bridge to the currently connected Figma document. Once pinned, any command that would modify content is refused if the connected document changes, so a second plugin instance in another file cannot silently receive your writes. Call this before a build. Pass expectedName to assert which file you believe you are in.',
+    inputSchema: z.object({
+      expectedName: z.string().optional().describe('Fail unless the connected document has this name')
+    })
+  }, async ({ expectedName }) => {
+    const result = await bridge.pinDocument(expectedName);
+    return toolResult(result);
+  });
+
+  server.registerTool('unpin_document', {
+    title: 'Unpin Document',
+    description: 'Remove the document pin so writes are allowed against whichever document is connected.',
+    inputSchema: z.object({})
+  }, async () => {
+    return toolResult(bridge.unpinDocument());
   });
 
   server.registerTool('get_editor_info', {
@@ -262,15 +282,18 @@ export function registerTools(server, bridge) {
     inputSchema: z.object({
       parentId: z.string().describe('Parent node ID'),
       url: z.string().optional().describe('Image URL to fetch'),
-      bytes: z.array(z.number()).optional().describe('Raw image bytes'),
+      path: z.string().optional().describe('Absolute path to a local image file. Read here and handed to the plugin as a data URI, so no bytes pass through the conversation.'),
+      bytes: z.array(z.number()).optional().describe('Raw image bytes. Impractical above a few hundred KB — prefer path.'),
       x: z.number().optional(), y: z.number().optional(),
       width: z.number().optional().describe('Default: 400'),
       height: z.number().optional().describe('Default: 300'),
       scaleMode: z.enum(['FILL', 'FIT', 'CROP', 'TILE']).optional().describe('Default: FILL')
     })
-  }, async (params) => {
-    const result = await bridge.send('placeImage', params, { timeout: 30000 });
-    return toolResult(result);
+  }, async ({ path, ...params }) => {
+    const meta = path ? pathToDataUri(path) : null;
+    if (meta) params.url = meta.uri;
+    const result = await bridge.send('placeImage', params, { timeout: 60000 });
+    return toolResult(meta ? { ...result, source: path, bytes: meta.bytes } : result);
   });
 
   // ============================
@@ -490,22 +513,32 @@ export function registerTools(server, bridge) {
     inputSchema: z.object({
       parentId: z.string(),
       url: z.string().optional().describe('Video URL to fetch (MP4/MOV/WebM)'),
-      data: z.array(z.number()).optional().describe('Raw video bytes'),
+      path: z.string().optional().describe('Absolute path to a local video file. Read here and handed to the plugin as a data URI.'),
+      data: z.array(z.number()).optional().describe('Raw video bytes. Impractical for real video — prefer path.'),
       x: z.number().optional(), y: z.number().optional(),
       width: z.number().optional(), height: z.number().optional()
     })
-  }, async (params) => {
-    const result = await bridge.send('createVideo', params, { timeout: 60000 });
-    return toolResult(result);
+  }, async ({ path, ...params }) => {
+    const meta = path ? pathToDataUri(path) : null;
+    if (meta) params.url = meta.uri;
+    const result = await bridge.send('createVideo', params, { timeout: 120000 });
+    return toolResult(meta ? { ...result, source: path, bytes: meta.bytes } : result);
   });
 
   server.registerTool('replace_media', {
     title: 'Replace Media',
     description: 'Replace media content of a video/image node',
-    inputSchema: z.object({ nodeId: z.string(), data: z.array(z.number()) })
-  }, async (params) => {
-    const result = await bridge.send('replaceMedia', params);
-    return toolResult(result);
+    inputSchema: z.object({
+      nodeId: z.string(),
+      path: z.string().optional().describe('Absolute path to a local media file'),
+      url: z.string().optional().describe('Media URL to fetch'),
+      data: z.array(z.number()).optional().describe('Raw bytes. Prefer path.')
+    })
+  }, async ({ path, ...params }) => {
+    const meta = path ? pathToDataUri(path) : null;
+    if (meta) params.url = meta.uri;
+    const result = await bridge.send('replaceMedia', params, { timeout: 120000 });
+    return toolResult(meta ? { ...result, source: path, bytes: meta.bytes } : result);
   });
 
   // ============================
@@ -584,6 +617,31 @@ export function registerTools(server, bridge) {
     inputSchema: z.object({})
   }, async () => {
     const result = await bridge.send('listThemes');
+    return toolResult(result);
+  });
+
+  server.registerTool('list_variables', {
+    title: 'List Variables',
+    description: 'List the local variable collections and variables in the document, with resolved values per mode. Use this before creating nodes in a themed deck: bind fills to the same variables the existing slides use instead of hardcoding hex, or new content will not follow a theme change.',
+    inputSchema: z.object({
+      resolvedType: z.enum(['COLOR', 'FLOAT', 'STRING', 'BOOLEAN']).optional().describe('Filter by variable type')
+    })
+  }, async (params) => {
+    const result = await bridge.send('listVariables', params || {});
+    return toolResult(result);
+  });
+
+  server.registerTool('bind_variable', {
+    title: 'Bind Variable',
+    description: 'Bind a document variable to a node property, so the node follows the theme. field is a bindable property such as fills, strokes, cornerRadius, itemSpacing, characters, visible.',
+    inputSchema: z.object({
+      nodeId: z.string(),
+      field: z.string().describe('Bindable field, e.g. "fills" or "cornerRadius"'),
+      variableId: z.string().describe('Variable id from list_variables, e.g. "VariableID:1:24"'),
+      fillIndex: z.number().optional().describe('For fills/strokes: which paint in the array. Default 0.')
+    })
+  }, async (params) => {
+    const result = await bridge.send('bindVariable', params);
     return toolResult(result);
   });
 

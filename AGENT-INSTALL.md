@@ -75,7 +75,9 @@ Restart your AI agent to pick up changes. The Figma plugin auto-updates from the
 
 ## Troubleshooting
 
-**"Port 3055 in use"** — Another instance is running. Close it, or set a different port: `export FIGMA_WS_PORT=3056`
+**"Port 3055 in use"** — Another instance is running. Close it, or set a different port: `export FIGMA_WS_PORT=3056`. The plugin scans `3055`-`3064` on startup, so any port in that range is found automatically; outside it, the plugin cannot reach the server.
+
+**"Another file owns the bridge"** — You have the plugin open in two Figma files. The first one to connect keeps it, and the second is refused rather than silently taking over, because a takeover used to send your writes to whichever file most recently won a reconnect race. Close the other file's plugin panel, then reopen this one.
 
 **Plugin not connecting** — Make sure (1) the MCP server is running, (2) the plugin is running in Figma, and (3) you're in a Figma Slides file, not a Design file.
 
@@ -96,4 +98,4 @@ Restart your AI agent to pick up changes. The Figma plugin auto-updates from the
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `FIGMA_WS_PORT` | `3055` | WebSocket port for plugin connection |
+| `FIGMA_WS_PORT` | `3055` | WebSocket port for plugin connection. Must be within `3055`-`3064`, the range the plugin scans. |

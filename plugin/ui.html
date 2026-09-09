@@ -107,11 +107,18 @@
     }
   </script>
   <script>
-    const PORT = 3055;
+    const BASE_PORT = 3055;
+    const PORT_SPAN = 10;
     const MAX_BACKOFF = 30000;
     let ws = null;
     let backoff = 1000;
     let connected = false;
+    let portOffset = 0;
+    // Set by the server when another file's plugin already owns the bridge.
+    // Reconnecting in that case is what made two open files trade the
+    // connection forever, so a refusal is terminal until the user reopens.
+    let stopped = false;
+    let everConnected = false;
 
     const statusEl = document.getElementById('status');
     const labelEl = document.getElementById('label');
@@ -122,9 +129,11 @@
     }
 
     function connect() {
-      setStatus('connecting', 'Connecting...');
+      if (stopped) return;
+      const port = BASE_PORT + portOffset;
+      setStatus('connecting', 'Connecting on ' + port + '...');
       try {
-        ws = new WebSocket('ws://localhost:' + PORT);
+        ws = new WebSocket('ws://localhost:' + port);
       } catch (e) {
         setStatus('disconnected', 'Failed to create WebSocket');
         scheduleReconnect();
@@ -134,7 +143,8 @@
       ws.onopen = () => {
         connected = true;
         backoff = 1000;
-        setStatus('connected', 'Connected');
+        everConnected = true;
+        setStatus('connected', 'Connected on ' + port);
         // Request editor info from main thread to complete handshake
         parent.postMessage({ pluginMessage: { type: 'getEditorInfo' } }, '*');
       };
@@ -142,6 +152,12 @@
       ws.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data);
+          if (msg.type === 'refused') {
+            stopped = true;
+            setStatus('disconnected', msg.reason || 'Refused by bridge');
+            console.error('[bridge] ' + msg.reason);
+            return;
+          }
           // Forward command from server to plugin main thread
           parent.postMessage({ pluginMessage: { type: 'command', ...msg } }, '*');
         } catch (e) {
@@ -149,8 +165,26 @@
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         connected = false;
+        if (event && event.code === 4001) {
+          stopped = true;
+          setStatus('disconnected', 'Another file owns the bridge');
+          return;
+        }
+        if (event && event.code === 4002) {
+          stopped = true;
+          setStatus('disconnected', 'Superseded by a newer panel');
+          return;
+        }
+        // Never opened on this port: try the next one before backing off, so a
+        // server on a non-default FIGMA_WS_PORT is still found.
+        if (!everConnected) {
+          portOffset = (portOffset + 1) % PORT_SPAN;
+          setStatus('connecting', 'Scanning port ' + (BASE_PORT + portOffset) + '...');
+          setTimeout(connect, 250);
+          return;
+        }
         setStatus('disconnected', 'Disconnected. Retrying in ' + (backoff / 1000) + 's...');
         scheduleReconnect();
       };
@@ -162,6 +196,7 @@
     }
 
     function scheduleReconnect() {
+      if (stopped) return;
       setTimeout(() => {
         backoff = Math.min(backoff * 2, MAX_BACKOFF);
         connect();

@@ -9,18 +9,33 @@ const pendingImages = new Map();
 // ============================================================
 // Utility: expand hex shorthand to Figma Paint array
 // ============================================================
+function hexToPaint(input) {
+  var hex = input.replace('#', '').trim();
+  var ok = hex.length === 3 || hex.length === 4 || hex.length === 6 || hex.length === 8;
+  if (!ok || /[^0-9a-fA-F]/.test(hex)) {
+    throw { code: 'INVALID_PARAMS', message: 'Invalid hex colour "' + input + '". Expected #rgb, #rgba, #rrggbb or #rrggbbaa.' };
+  }
+  // Shorthand must be expanded before slicing, or substring() reads half a
+  // channel and the paint comes out with a NaN component.
+  var full = hex;
+  if (hex.length <= 4) {
+    full = '';
+    for (var i = 0; i < hex.length; i++) full += hex.charAt(i) + hex.charAt(i);
+  }
+  function channel(offset) { return parseInt(full.substring(offset, offset + 2), 16) / 255; }
+  return {
+    type: 'SOLID',
+    color: { r: channel(0), g: channel(2), b: channel(4) },
+    opacity: full.length === 8 ? channel(6) : 1
+  };
+}
+
 function expandFills(fills) {
   if (!fills) return undefined;
   if (typeof fills === 'string') fills = [fills];
   if (!Array.isArray(fills)) return fills;
   return fills.map(function(f) {
-    if (typeof f === 'string' && f.startsWith('#')) {
-      var hex = f.replace('#', '');
-      var r = parseInt(hex.substring(0, 2), 16) / 255;
-      var g = parseInt(hex.substring(2, 4), 16) / 255;
-      var b = parseInt(hex.substring(4, 6), 16) / 255;
-      return { type: 'SOLID', color: { r: r, g: g, b: b }, opacity: 1 };
-    }
+    if (typeof f === 'string' && f.startsWith('#')) return hexToPaint(f);
     return f;
   });
 }
@@ -79,6 +94,24 @@ function applyProps(node, props) {
     var h = props.height !== undefined ? props.height : node.height;
     node.resize(w, h);
   }
+}
+
+// ============================================================
+// Utility: fetch bytes for a URL (or data URI) via the UI iframe relay
+// ============================================================
+function fetchBytes(url, timeoutMs) {
+  var requestId = 'fetch-' + Date.now() + '-' + Math.random().toString(36).slice(2);
+  var promise = new Promise(function(resolve, reject) {
+    pendingImages.set(requestId, { resolve: resolve, reject: reject });
+    setTimeout(function() {
+      if (pendingImages.has(requestId)) {
+        pendingImages.delete(requestId);
+        reject({ code: 'TIMEOUT', message: 'Media fetch timed out after ' + timeoutMs + 'ms' });
+      }
+    }, timeoutMs || 60000);
+  });
+  figma.ui.postMessage({ type: 'fetchImage', url: url, requestId: requestId });
+  return promise;
 }
 
 // ============================================================
@@ -736,19 +769,7 @@ handlers.createVideo = async function(params) {
     var parent = params.parentId ? await getNode(params.parentId) : figma.currentPage;
     var bytes;
     if (params.url) {
-      // Fetch video from URL via iframe relay (same pattern as placeImage)
-      var requestId = 'vid-' + Date.now() + '-' + Math.random().toString(36).slice(2);
-      var bytesPromise = new Promise(function(resolve, reject) {
-        pendingImages.set(requestId, { resolve: resolve, reject: reject });
-        setTimeout(function() {
-          if (pendingImages.has(requestId)) {
-            pendingImages.delete(requestId);
-            reject({ code: 'TIMEOUT', message: 'Video fetch timed out' });
-          }
-        }, 60000);
-      });
-      figma.ui.postMessage({ type: 'fetchImage', url: params.url, requestId: requestId });
-      bytes = await bytesPromise;
+      bytes = await fetchBytes(params.url, 120000);
     } else if (params.data) {
       bytes = new Uint8Array(params.data);
     } else {
@@ -771,20 +792,83 @@ handlers.createVideo = async function(params) {
 
 handlers.replaceMedia = async function(params) {
   var node = await getNode(params.nodeId);
+  var bytes;
+  if (params.url) {
+    bytes = await fetchBytes(params.url, 120000);
+  } else if (params.data) {
+    bytes = new Uint8Array(params.data);
+  } else {
+    throw { code: 'INVALID_PARAMS', message: 'replaceMedia requires url, path or data' };
+  }
   try {
     if (typeof node.setVideoAsync === 'function') {
-      await node.setVideoAsync(new Uint8Array(params.data));
+      await node.setVideoAsync(bytes);
     } else {
-      var img = figma.createImage(new Uint8Array(params.data));
+      var img = figma.createImage(bytes);
       node.fills = [{ type: 'IMAGE', imageHash: img.hash, scaleMode: 'FILL' }];
     }
   } catch (e) {
     throw { code: 'INVALID_PARAMS', message: 'replaceMedia failed: ' + (e.message || e) };
   }
-  return {};
+  return { nodeId: node.id };
 };
 
 // --- SVG Import ---
+handlers.listVariables = async function(params) {
+  if (!figma.variables) {
+    throw { code: 'UNSUPPORTED', message: 'Variables API unavailable in this editor' };
+  }
+  var collections = await figma.variables.getLocalVariableCollectionsAsync();
+  var out = [];
+  for (var i = 0; i < collections.length; i++) {
+    var c = collections[i];
+    var vars = [];
+    for (var j = 0; j < c.variableIds.length; j++) {
+      var v = await figma.variables.getVariableByIdAsync(c.variableIds[j]);
+      if (!v) continue;
+      if (params.resolvedType && v.resolvedType !== params.resolvedType) continue;
+      var values = {};
+      for (var k = 0; k < c.modes.length; k++) {
+        values[c.modes[k].name] = v.valuesByMode[c.modes[k].modeId];
+      }
+      vars.push({ id: v.id, name: v.name, resolvedType: v.resolvedType, valuesByMode: values });
+    }
+    out.push({
+      id: c.id,
+      name: c.name,
+      modes: c.modes.map(function(m) { return m.name; }),
+      variables: vars
+    });
+  }
+  return { collections: out };
+};
+
+handlers.bindVariable = async function(params) {
+  if (!figma.variables) {
+    throw { code: 'UNSUPPORTED', message: 'Variables API unavailable in this editor' };
+  }
+  var node = await getNode(params.nodeId);
+  var variable = await figma.variables.getVariableByIdAsync(params.variableId);
+  if (!variable) {
+    throw { code: 'NODE_NOT_FOUND', message: 'Variable ' + params.variableId + ' not found' };
+  }
+  var field = params.field;
+  if (field === 'fills' || field === 'strokes') {
+    var idx = params.fillIndex || 0;
+    // Paint arrays are read-only, and setBoundVariableForPaint returns a NEW
+    // paint rather than mutating, so clone, replace, reassign.
+    var paints = JSON.parse(JSON.stringify(node[field] || []));
+    if (!paints[idx]) {
+      throw { code: 'INVALID_PARAMS', message: field + '[' + idx + '] does not exist on node ' + node.id };
+    }
+    paints[idx] = figma.variables.setBoundVariableForPaint(paints[idx], 'color', variable);
+    node[field] = paints;
+  } else {
+    node.setBoundVariable(field, variable);
+  }
+  return { nodeId: node.id, field: field, variableId: variable.id, variableName: variable.name };
+};
+
 handlers.createNodeFromSvg = async function(params) {
   var parent = params.parentId ? await getNode(params.parentId) : figma.currentPage;
   var node = figma.createNodeFromSvg(params.svg);
