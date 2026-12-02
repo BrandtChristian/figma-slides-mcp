@@ -13,7 +13,7 @@ const server = new McpServer({
   version: pkg.version
 });
 
-// Bridge is lazy — WebSocket server only starts when first tool is called
+// The bridge binds its WebSocket in main(), before any tool call; see the comment there.
 const bridge = new Bridge({ port: PORT });
 
 registerTools(server, bridge);
