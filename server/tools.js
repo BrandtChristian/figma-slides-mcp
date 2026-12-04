@@ -20,7 +20,7 @@ export function registerTools(server, bridge) {
     if (status.error) {
       return toolResult({
         ...status,
-        hint: 'Another instance may be using the port. Set FIGMA_WS_PORT env to a different port, or close the other instance.'
+        hint: 'Find the holder with `lsof -nP -iTCP:<port> -sTCP:LISTEN`, stop that bridge process, then call start_session again: it retries the port.'
       });
     }
     if (!status.connected) {

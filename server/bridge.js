@@ -33,6 +33,7 @@ export class Bridge {
     this._reqCounter = 0;
     this._started = false;
     this._startError = null;
+    this._bindSettled = Promise.resolve();
     this._refusedCount = 0;
   }
 
@@ -40,19 +41,25 @@ export class Bridge {
     if (this._started) return;
     this._started = true;
     try {
-      this._wss = new WebSocketServer({ port: this.port });
-      this._wss.on('connection', (ws) => this._onConnection(ws));
-      this._wss.on('error', (err) => {
+      const wss = new WebSocketServer({ port: this.port });
+      this._wss = wss;
+      wss.on('connection', (ws) => this._onConnection(ws));
+      wss.on('error', (err) => {
         if (err.code === 'EADDRINUSE') {
-          this._startError = `Port ${this.port} already in use. Another instance may be running. Set FIGMA_WS_PORT and restart, then reopen the plugin so it rescans.`;
+          this._startError = `Port ${this.port} already in use by another bridge, usually another Claude session's. Stop that one and call start_session again, or set FIGMA_WS_PORT and restart.`;
           console.error(`[bridge] ${this._startError}`);
         } else {
           console.error('[bridge] WebSocket server error:', err.message);
         }
       });
-      console.error(`[bridge] WebSocket server listening on ws://localhost:${this.port}`);
+      this._bindSettled = new Promise((resolve) => {
+        wss.once('listening', resolve);
+        wss.once('error', resolve);
+      });
+      console.error(`[bridge] WebSocket server binding ws://localhost:${this.port}`);
     } catch (err) {
       this._startError = err.message;
+      this._bindSettled = Promise.resolve();
       console.error('[bridge] Failed to start:', err.message);
     }
   }
@@ -165,8 +172,17 @@ export class Bridge {
     return { started: this._started, port: this.port, error: this._startError };
   }
 
-  start() {
+  // Every session's bridge binds at startup, so the one that lost the port
+  // stayed failed for the life of its process even after the winner was gone.
+  // An explicit start is the moment to try the port again.
+  async start() {
+    if (this._startError) {
+      this._started = false;
+      this._startError = null;
+      this._wss = null;
+    }
     this._ensureStarted();
+    await this._bindSettled;
     return this.status();
   }
 

@@ -107,3 +107,26 @@ describe('Bridge', () => {
     }
   });
 });
+
+describe('Bridge port retry', () => {
+  it('should bind on a later start once the port is free again', async () => {
+    const holder = new Bridge({ port: 0 });
+    await holder.start();
+    const contestedPort = holder.address().port;
+
+    const latecomer = new Bridge({ port: contestedPort });
+    latecomer.listen();
+    const refused = await latecomer.start();
+    assert.strictEqual(refused.started, false);
+    assert.match(refused.error, /already in use/);
+
+    holder.close();
+    await new Promise(resolve => setTimeout(resolve, 100));
+
+    const retried = await latecomer.start();
+    assert.strictEqual(retried.error, undefined);
+    assert.strictEqual(retried.started, true);
+    assert.strictEqual(latecomer.address().port, contestedPort);
+    latecomer.close();
+  });
+});
