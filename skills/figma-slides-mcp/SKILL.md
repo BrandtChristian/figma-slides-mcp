@@ -106,7 +106,7 @@ If the deck already has slides, inspect 2-3 with `get_slide_context` + `screensh
 PLAN → CREATE MODULE → SCREENSHOT → ASSESS → FIX → SCREENSHOT → NEXT MODULE
 ```
 
-This loop is **mandatory**. You will get coordinates wrong, text will overlap, sizing will be off — that's expected. The discipline is catching it immediately, not after 5 slides.
+The tools do not report overlapping or clipped text, so a screenshot is the only check. Take one per module and fix a problem before building on top of it.
 
 ### When to Screenshot
 
@@ -237,9 +237,9 @@ Use `place_image` with `scaleMode: "FILL"` or `"FIT"`. Apply Figma native effect
 
 ## V. Text Mastery
 
-Text is the #1 source of errors. Follow this pattern religiously.
+Most errors in a deck come from text, so use this pattern for every text node.
 
-### The Three-Step Dance
+### Set the Text, Read Its Length, Then Style It
 
 ```
 Step 1: createNode (type: TEXT, with x, y, width)
@@ -653,7 +653,8 @@ Use `$0.nodeId`, `$1.nodeId` to reference results within a batch. But if command
 | render_d3, render_rough | Works — text becomes editable |
 | render_satori | Works — but text becomes paths (non-editable) |
 | place_image (URL or bytes) | Works |
-| createTable, createShapeWithText | **Unavailable** in Slides editor |
+| createTable | Works, but can be finicky. Fill it with `set_cell_content` and take a screenshot; fall back to a D3 table when it misbehaves |
+| createShapeWithText | Not confirmed in the Slides editor. Use a shape plus a text node |
 | createVideoAsync | **Broken**: returns empty `{}`, so `create_video` cannot work at all. Place a poster frame with `place_image` and add the video by hand in Figma. |
 | list_variables, bind_variable | Works. Use these rather than hardcoding hex in a themed deck |
 | list_fonts (no query) | Returns 2000+ → **always use query param** |
