@@ -1,6 +1,6 @@
 ---
 name: figma-slides-mcp
-description: Use when creating or editing Figma Slides via the figma-slides MCP server. Covers the verify-after-every-block workflow, batch sizing, text handling, coordinate planning, graphics renderers (D3, Satori, Rough.js), slide design theory, and visual design patterns. Use this skill whenever the user mentions "figma slides", "presentation", "slide deck", "make slides", or wants to create/edit slides programmatically via MCP tools.
+description: Create or edit Figma Slides decks through the figma-slides MCP server, covering batch sizing, text handling, coordinate planning, graphics renderers (D3, Satori, Rough.js) and layout patterns. Use when the user names Figma Slides or gives a Figma deck. Not for PowerPoint, Google Slides or Claude slide decks.
 ---
 
 # Figma Slides MCP
